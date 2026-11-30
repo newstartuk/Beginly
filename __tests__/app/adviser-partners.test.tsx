@@ -1,7 +1,8 @@
-import { describe, it, expect, vi, afterEach } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { fireEvent, render, screen } from "@testing-library/react";
 
-const FORM_URL = "https://forms.gle/AbC123xy";
+const FORM_URL = "https://docs.google.com/forms/d/e/AbC123xy/viewform";
+const EMBED_URL = `${FORM_URL}?embedded=true`;
 
 // The page reads its env vars when the module loads, so each test imports a fresh copy.
 async function renderPage(env: { ADVISER_GOOGLE_FORM_URL?: string; FOUNDERS_EMAIL?: string }) {
@@ -13,7 +14,18 @@ async function renderPage(env: { ADVISER_GOOGLE_FORM_URL?: string; FOUNDERS_EMAI
   return { metadata };
 }
 
+const form = () => screen.queryByTitle("Adviser survey form");
+
 describe("Adviser partners page", () => {
+  // jsdom doesn't support opening and closing <dialog>, so fill in just enough of it.
+  beforeEach(() => {
+    HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+    HTMLDialogElement.prototype.close = function () {
+      this.open = false;
+      this.dispatchEvent(new Event("close"));
+    };
+  });
+
   afterEach(() => {
     vi.unstubAllEnvs();
   });
@@ -27,21 +39,52 @@ describe("Adviser partners page", () => {
     }
   });
 
-  it("links both survey buttons to the Google Form in a new tab", async () => {
-    await renderPage({ ADVISER_GOOGLE_FORM_URL: ` ${FORM_URL} `, FOUNDERS_EMAIL: "founders@example.com" });
+  it("doesn't load anything from Google until the survey is opened", async () => {
+    await renderPage({ ADVISER_GOOGLE_FORM_URL: FORM_URL });
 
-    for (const name of ["Take the survey", /take the adviser survey/i]) {
-      const link = screen.getByRole("link", { name });
-      expect(link).toHaveAttribute("href", FORM_URL);
-      expect(link).toHaveAttribute("target", "_blank");
-      expect(link).toHaveAttribute("rel", expect.stringContaining("noopener"));
-    }
+    expect(form()).not.toBeInTheDocument();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 
-  it("hides the survey buttons when no form link is configured", async () => {
-    await renderPage({ FOUNDERS_EMAIL: "founders@example.com" });
+  it.each(["Take the survey", "Take the adviser survey"])("opens the Google Form on the page from \"%s\"", async (name) => {
+    await renderPage({ ADVISER_GOOGLE_FORM_URL: `${FORM_URL}?usp=sharing` });
+    fireEvent.click(screen.getByRole("button", { name }));
 
-    expect(screen.queryByRole("link", { name: /take the (adviser )?survey/i })).not.toBeInTheDocument();
+    expect(screen.getByRole("dialog", { name: "Adviser survey" })).toBeInTheDocument();
+    expect(form()).toHaveAttribute("src", EMBED_URL);
+    expect(document.documentElement.style.overflow).toBe("hidden");
+  });
+
+  it("closes from the close button and keeps the form loaded, so answers aren't lost", async () => {
+    await renderPage({ ADVISER_GOOGLE_FORM_URL: FORM_URL });
+    fireEvent.click(screen.getByRole("button", { name: "Take the survey" }));
+    const loadedForm = form();
+    fireEvent.click(screen.getByRole("button", { name: "Close survey" }));
+
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(document.documentElement.style.overflow).toBe("");
+
+    fireEvent.click(screen.getByRole("button", { name: "Take the adviser survey" }));
+    expect(form()).toBe(loadedForm);
+  });
+
+  it("closes when the area outside the pop-up is clicked", async () => {
+    await renderPage({ ADVISER_GOOGLE_FORM_URL: FORM_URL });
+    fireEvent.click(screen.getByRole("button", { name: "Take the survey" }));
+    fireEvent.click(screen.getByText("Adviser survey"));
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("dialog"));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ["no form link is configured", undefined],
+    ["the link can't be embedded", "https://forms.gle/AbC123xy"],
+  ])("hides the survey buttons when %s", async (_, url) => {
+    await renderPage({ ADVISER_GOOGLE_FORM_URL: url });
+
+    expect(screen.queryByRole("button", { name: /take the (adviser )?survey/i })).not.toBeInTheDocument();
   });
 
   it("shows the email button with the configured address", async () => {
